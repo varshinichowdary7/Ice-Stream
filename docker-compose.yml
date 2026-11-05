@@ -87,10 +87,57 @@ services:
     ports:
       - "8181:8181"
     environment:
+      # File-backed SQLite (in the container-writable /tmp) so the catalog is
+      # shared across the server's pooled connections. The fixture default
+      # jdbc:sqlite::memory: is per-connection and vanishes under a pool. The
+      # file is session-scoped; the durable data lives in MinIO (Iceberg data
+      # files), so a restart just needs `python scripts/init_lakehouse.py` again.
+      CATALOG_URI: jdbc:sqlite:/tmp/catalog.db
       CATALOG_WAREHOUSE: s3://warehouse/
       CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
       CATALOG_S3_ENDPOINT: http://minio:9000
       CATALOG_S3_PATH__STYLE__ACCESS: "true"
+      AWS_ACCESS_KEY_ID: admin
+      AWS_SECRET_ACCESS_KEY: password
+      AWS_REGION: us-east-1
+
+  # ── Stream ingestion (Apache Flink: Kafka -> Iceberg) ───────────────────────
+  flink-jobmanager:
+    build:
+      context: ./infra/flink
+    image: icestream-flink:1.20
+    hostname: flink-jobmanager
+    container_name: icestream-flink-jm
+    depends_on:
+      kafka:
+        condition: service_healthy
+      iceberg-rest:
+        condition: service_healthy
+    ports:
+      - "18081:8081"              # Flink web UI (18081 on host to avoid an 8081/8082 clash)
+    command: jobmanager
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: flink-jobmanager
+        state.backend.type: hashmap
+        execution.checkpointing.interval: 10s
+        taskmanager.numberOfTaskSlots: 4
+      AWS_ACCESS_KEY_ID: admin
+      AWS_SECRET_ACCESS_KEY: password
+      AWS_REGION: us-east-1
+    volumes:
+      - ./flink/sql:/opt/sql:ro
+
+  flink-taskmanager:
+    image: icestream-flink:1.20
+    container_name: icestream-flink-tm
+    depends_on:
+      - flink-jobmanager
+    command: taskmanager
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: flink-jobmanager
+        taskmanager.numberOfTaskSlots: 4
       AWS_ACCESS_KEY_ID: admin
       AWS_SECRET_ACCESS_KEY: password
       AWS_REGION: us-east-1
