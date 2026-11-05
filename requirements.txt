@@ -1,0 +1,22 @@
+# IceStream — Python dependencies (generator, rules engine, observability service).
+# The Flink + Kafka + Iceberg + MinIO stack itself runs in Docker (see
+# docker-compose.yml); these are the Python producers/consumers and the
+# observability API that talk to it.
+
+# Phase 1 — event generator + schema (pure-Python, unit-testable without Kafka).
+pydantic>=2.7
+python-dotenv>=1.0
+
+# Phase 1 — Kafka producer/consumer client (prebuilt wheels on Windows, no C build).
+confluent-kafka>=2.5
+
+# Phase 5 — observability service API (REST + WebSocket live status).
+fastapi>=0.115
+uvicorn[standard]>=0.30     # [standard] bundles the websockets server
+
+# Phase 7 — read Iceberg snapshots / time-travel from Python, over MinIO (S3) + REST catalog.
+pyiceberg[s3fs]>=0.7
+pyarrow>=16.0
+
+# Tests.
+pytest>=8.0
