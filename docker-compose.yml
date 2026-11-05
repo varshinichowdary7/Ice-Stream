@@ -1,0 +1,99 @@
+# IceStream — the real lakehouse stack, locally on Docker.
+#
+#   docker compose up -d                 # Kafka + MinIO + Iceberg REST (+ Flink, phase 3)
+#   python scripts/init_kafka.py         # create the 3 topics
+#   python scripts/init_lakehouse.py     # create the Iceberg namespace + tables
+#
+# Services resolve each other by name on the default compose network. The host
+# reaches Kafka at localhost:9092 and the Iceberg REST catalog at localhost:8181;
+# containers reach Kafka at kafka:19092 and MinIO at minio:9000.
+name: icestream
+
+services:
+  # ── Streaming log (Apache Kafka, KRaft — no ZooKeeper) ──────────────────────
+  kafka:
+    image: apache/kafka:3.9.0
+    hostname: kafka
+    container_name: icestream-kafka
+    ports:
+      - "9092:9092"               # host clients (producer, observability service)
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_LISTENERS: "CONTROLLER://:9093,PLAINTEXT://:19092,PLAINTEXT_HOST://:9092"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:19092,PLAINTEXT_HOST://localhost:9092"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT"
+      KAFKA_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"       # containers talk over kafka:19092
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:9093"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"            # topics are created explicitly (governance)
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+
+  # ── Object storage (MinIO, S3-compatible) — the Iceberg warehouse ───────────
+  minio:
+    image: minio/minio:latest
+    hostname: minio
+    container_name: icestream-minio
+    ports:
+      - "9000:9000"               # S3 API
+      - "9001:9001"               # web console
+    environment:
+      MINIO_ROOT_USER: admin
+      MINIO_ROOT_PASSWORD: password
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "mc ready local || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
+  # ── One-shot: create the `warehouse` bucket, then exit ──────────────────────
+  minio-init:
+    image: minio/mc:latest
+    container_name: icestream-minio-init
+    depends_on:
+      minio:
+        condition: service_started
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >
+        until mc alias set local http://minio:9000 admin password; do echo 'waiting for minio'; sleep 2; done;
+        mc mb --ignore-existing local/warehouse;
+        echo 'warehouse bucket ready';
+    restart: "no"
+
+  # ── Iceberg REST catalog (ACID tables + snapshots over MinIO) ───────────────
+  iceberg-rest:
+    image: apache/iceberg-rest-fixture:1.9.2
+    hostname: iceberg-rest
+    container_name: icestream-iceberg-rest
+    depends_on:
+      minio:
+        condition: service_started
+      minio-init:
+        condition: service_completed_successfully
+    ports:
+      - "8181:8181"
+    environment:
+      CATALOG_WAREHOUSE: s3://warehouse/
+      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+      CATALOG_S3_ENDPOINT: http://minio:9000
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"
+      AWS_ACCESS_KEY_ID: admin
+      AWS_SECRET_ACCESS_KEY: password
+      AWS_REGION: us-east-1
+
+volumes:
+  minio-data:

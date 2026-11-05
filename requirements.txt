@@ -16,7 +16,9 @@ uvicorn[standard]>=0.30     # [standard] bundles the websockets server
 
 # Phase 7 — read Iceberg snapshots / time-travel from Python, over MinIO (S3) + REST catalog.
 pyiceberg[s3fs]>=0.7
+pyiceberg-core>=0.4                      # Rust transforms — required to WRITE partitioned Iceberg from Python
 pyarrow>=16.0
+tzdata; platform_system == "Windows"    # pyarrow timezone data (Windows has no system tz db)
 
 # Tests.
 pytest>=8.0
