@@ -49,6 +49,15 @@ _stop = threading.Event()
 _consumer_thread: threading.Thread | None = None
 
 
+def _produce(producer, topic: str, value: bytes) -> None:
+    """Produce, draining the local queue and retrying once if it is full."""
+    try:
+        producer.produce(topic, value=value)
+    except BufferError:
+        producer.poll(0.5)
+        producer.produce(topic, value=value)
+
+
 def _consume_loop() -> None:
     """Background thread: raw Kafka -> validate -> route to clean/dlq topics."""
     from confluent_kafka import Consumer, Producer
@@ -72,14 +81,16 @@ def _consume_loop() -> None:
 
             try:
                 record = json.loads(raw)
+                if not isinstance(record, dict):
+                    raise ValueError("JSON payload is not an object")
                 result = MONITOR.process(record)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, ValueError):
                 record = {}
                 result = MONITOR.process(record)
-                result["violations"] = ["unparseable JSON"]
+                result["violations"] = ["unparseable or non-object JSON"]
 
             if result["route"] == "clean":
-                producer.produce(config.TOPIC_CLEAN, value=raw)
+                _produce(producer, config.TOPIC_CLEAN, raw)
             else:
                 dlq = {
                     "ingest_time": datetime.now(timezone.utc).isoformat(),
@@ -87,7 +98,7 @@ def _consume_loop() -> None:
                     "raw_payload": raw_text,
                     "violations": "; ".join(result["violations"]) or "quarantined while breaker open",
                 }
-                producer.produce(config.TOPIC_DLQ, value=json.dumps(dlq).encode())
+                _produce(producer, config.TOPIC_DLQ, json.dumps(dlq).encode())
             producer.poll(0)
     finally:
         producer.flush(5)
