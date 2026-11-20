@@ -8,16 +8,19 @@ IceStream is Project 2 of the Axlero *Advanced Data Analytics* track. It is a
 through Kafka, a real-time observability service runs data-quality rules on every
 record, and — the moment quality drops — a **circuit breaker** quarantines the bad
 data to a Dead-Letter Queue instead of letting it corrupt the lakehouse. A live
-**React Flow** dashboard shows exactly which pipeline stage is healthy, degraded,
-or quarantined, with an incident log of every pause and resume.
+**React Flow** dashboard shows which pipeline stage is healthy, degraded, or
+quarantined, with an incident log of every pause and resume.
+
+Everything runs locally on **Docker** — the genuine enterprise stack (Kafka,
+Flink, Iceberg, MinIO), no cloud account required.
 
 ## Why this design
 
 Traditional batch ETL catches bad data hours later, downstream, after it has
 already poisoned reports. IceStream treats **data quality as a real-time
-engineering concern**: every record is validated in-flight, the lakehouse only
-ever receives data that passed the rules, and the exact moment and reason a
-pipeline was paused is captured — zero human intervention required.
+engineering concern**: every record is validated in-flight, the lakehouse's main
+table only ever receives data that passed the rules, and the exact moment and
+reason a pipeline was paused is captured — zero human intervention required.
 
 ## Architecture
 
@@ -29,8 +32,8 @@ pipeline was paused is captured — zero human intervention required.
                      ├─ rules engine (GE-style expectations)
                      ├─ circuit breaker (error rate > 2% ⇒ trip)
                      ├─ pipeline state + incident log
-                     │        ├─ clean ─▶ Kafka: checkout.events.clean ─▶ Flink ─▶ Iceberg  checkout.events
-                     │        └─ bad   ─▶ Kafka: checkout.events.dlq   ─▶ Flink ─▶ Iceberg  checkout.events_dlq
+                     │        ├─ clean ─▶ Kafka: events.clean ─▶ Flink ─▶ Iceberg  checkout.events
+                     │        └─ bad   ─▶ Kafka: events.dlq   ─▶ Flink ─▶ Iceberg  checkout.events_dlq
                      └─ FastAPI  REST + WebSocket  (live status)
                               │
                               ▼
@@ -39,13 +42,13 @@ pipeline was paused is captured — zero human intervention required.
 ```
 
 The **Process** stage is the governance boundary: nothing reaches the Iceberg
-lakehouse without passing the rules, and when the error rate crosses the
-threshold the traffic is diverted to the DLQ while the main table is protected.
+main table without passing the rules, and when the error rate crosses the
+threshold the whole stream is diverted to the DLQ while the main table is
+protected. Flink continuously appends each Kafka topic to its Iceberg table;
+every checkpoint is a snapshot, so the lakehouse supports time-travel and
+rollback.
 
-## The real stack (Docker) and how the pieces map
-
-Everything runs locally on Docker — no cloud account needed. The components are
-the genuine enterprise tools named in the spec:
+## The real stack, and how the pieces map
 
 | Layer            | Technology                         | Role |
 |------------------|------------------------------------|------|
@@ -61,18 +64,112 @@ engine**"*; IceStream uses a small, dependency-free engine that mirrors GE's
 expectation vocabulary (`expect_column_values_to_not_be_null`, …) so it is fully
 unit-testable.
 
-## Build roadmap
+## Prerequisites
 
-Built one feature branch per phase:
+- Docker (Desktop) — the daemon must be running
+- Python 3.12 (`py -3.12` on Windows)
+- Node 20+ (for the dashboard)
 
-1. `feat/event-generator` — mock checkout stream + injected anomalies + Kafka producer
-2. `feat/infra-compose` — Kafka + MinIO + Iceberg REST + Flink on Docker Compose
-3. `feat/flink-ingestion` — Flink jobs: Kafka → Iceberg (main + DLQ tables)
-4. `feat/rules-engine` — GE-style data-quality expectations
-5. `feat/observability-service` — consumer + rules + circuit breaker + DLQ routing + API
-6. `feat/lineage-ui` — Next.js + React Flow live dashboard
-7. `feat/time-travel` — Iceberg snapshot queries + rollback to pre-anomaly state
-8. `feat/polish-docs` — incident log, run scripts, docs
+## Quickstart
+
+```bash
+# 1. Python env
+py -3.12 -m venv .venv
+.venv/Scripts/activate            # Windows  (source .venv/bin/activate on *nix)
+pip install -r requirements.txt
+cp .env.example .env
+
+# 2. Bring up the whole backend in one step:
+#    Docker stack -> Kafka topics -> Iceberg tables -> Flink ingestion job
+./scripts/up.sh                   # (or ./scripts/up.ps1 on Windows PowerShell)
+
+# 3. Start the observability service (consumes raw, routes clean/dlq, serves the API)
+uvicorn observability.service:app --port 8020
+
+# 4. Start the dashboard
+cd web && npm install && npm run dev      # http://localhost:3002
+
+# 5. Stream events (in another terminal)
+python -m generator.produce
+```
+
+Tear down with `./scripts/down.sh` (add `--volumes` to wipe the warehouse).
+
+Handy endpoints: dashboard `:3002` · observability API `:8020` · Flink UI
+`:18081` · MinIO console `:9001` (admin / password).
+
+## What you'll see
+
+The generator injects anomalies on a repeating schedule — a burst of NULL
+`tax_amount`, schema drift (renamed / stringified / dropped / extra columns), and
+out-of-range values. As those bursts push the windowed error rate past 2%:
+
+- the **Process** node turns red and the **Process → Serve** edge *pauses* — the
+  main Iceberg table is protected;
+- traffic diverts down the amber **Process → DLQ** edge;
+- an **incident** opens (why it tripped, peak error rate, records quarantined);
+- after enough healthy windows the breaker **auto-recovers**, the edge resumes,
+  and the incident closes — no human intervention.
+
+## Run the tests
+
+```bash
+pytest
+```
+
+The suite covers the generator's determinism + injected anomalies, the rules
+engine, the circuit breaker (trip / quarantine / auto-recover / relapse), the
+pipeline monitor + incident log, and the Iceberg/event schema parity. The
+Iceberg time-travel test is an integration test: it runs when the Docker stack is
+up and **skips automatically** otherwise, so the suite is green on a fresh
+checkout.
+
+## Time-travel & rollback
+
+Every Flink checkpoint commits an Iceberg snapshot. Inspect the history, query
+any past state, or roll back:
+
+```bash
+python scripts/time_travel.py                      # list snapshots + point-in-time counts
+python scripts/time_travel.py --rollback <id>      # undo later commits
+```
+
+## Repository layout
+
+```
+Ice-Stream/
+├─ generator/     mock checkout stream + injected anomalies + Kafka producer  (Phase 1)
+├─ docker-compose.yml   Kafka + MinIO + Iceberg REST + Flink                  (Phase 2–3)
+├─ lakehouse/     Iceberg catalog, table schemas, time-travel                 (Phase 2, 7)
+├─ flink/         Flink SQL: Kafka -> Iceberg ingestion                       (Phase 3)
+├─ observability/ rules engine · circuit breaker · pipeline + incident log · API (Phase 4–5)
+├─ web/           Next.js + React Flow live dashboard                         (Phase 6)
+├─ scripts/       up/down, init topics/tables, submit Flink, time-travel
+├─ infra/flink/   Flink image (Iceberg + Kafka + Hadoop jars)
+└─ tests/         determinism / rules / breaker / parity / time-travel evals
+```
+
+## Notes
+
+- **Ports:** the Flink UI is published on **18081** (host 8081/8082 are commonly
+  taken). Change the mapping in `docker-compose.yml` if needed.
+- **Catalog persistence:** the Iceberg REST fixture stores its catalog in a
+  container-local SQLite file (the default `:memory:` is per-connection and drops
+  the catalog under a pool). The durable data lives in MinIO; after an
+  `iceberg-rest` restart, re-run `python scripts/init_lakehouse.py`.
+- **Windows:** `pyiceberg-core` (partitioned writes) and `tzdata` (timezone data)
+  are in `requirements.txt` and needed for Python Iceberg writes.
+
+## Build roadmap — all complete
+
+1. ✅ `feat/event-generator` — mock checkout stream + injected anomalies + Kafka producer
+2. ✅ `feat/infra-compose` — Kafka + MinIO + Iceberg REST on Docker
+3. ✅ `feat/flink-ingestion` — Flink jobs: Kafka → Iceberg (main + DLQ tables)
+4. ✅ `feat/rules-engine` — GE-style data-quality expectations
+5. ✅ `feat/observability-service` — consumer + rules + circuit breaker + DLQ routing + API
+6. ✅ `feat/lineage-ui` — Next.js + React Flow live dashboard
+7. ✅ `feat/time-travel` — Iceberg snapshot queries + rollback
+8. ✅ `feat/polish-docs` — up/down scripts, run guide, docs
 
 ## License
 
