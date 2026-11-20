@@ -37,12 +37,25 @@ def main(argv=None) -> int:
 
     snaps = list_snapshots(table)
     print(f"{table}: {len(snaps)} snapshot(s)\n")
-    print(f"{'#':>3}  {'snapshot_id':>20}  {'time (UTC)':<26}  {'op':<8}  added  total")
-    for i, s in enumerate(snaps):
+    print(f"{'#':>5}  {'snapshot_id':>20}  {'time (UTC)':<26}  {'op':<8}  added  total")
+
+    def _row(i, s):
         print(
-            f"{i:>3}  {s['snapshot_id']:>20}  {s['time']:<26}  {s['operation']:<8}  "
+            f"{i:>5}  {s['snapshot_id']:>20}  {s['time']:<26}  {s['operation']:<8}  "
             f"{str(s['added_records'] or '-'):>5}  {str(s['total_records'] or '-'):>5}"
         )
+
+    # A long-running Flink job commits a snapshot every checkpoint, so show just
+    # the head and tail when there are many.
+    if len(snaps) > 20:
+        for i in range(8):
+            _row(i, snaps[i])
+        print(f"{'...':>5}  ({len(snaps) - 16} more snapshots)")
+        for i in range(len(snaps) - 8, len(snaps)):
+            _row(i, snaps[i])
+    else:
+        for i, s in enumerate(snaps):
+            _row(i, s)
 
     if len(snaps) >= 2:
         first, last = snaps[0], snaps[-1]
