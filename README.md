@@ -111,6 +111,49 @@ out-of-range values. As those bursts push the windowed error rate past 2%:
 - after enough healthy windows the breaker **auto-recovers**, the edge resumes,
   and the incident closes — no human intervention.
 
+## Verify the localhost demo (Windows)
+
+Start these in separate PowerShell terminals from the repository root:
+
+```powershell
+# Terminal 1: API + Kafka consumer
+.\.venv\Scripts\python.exe -m uvicorn observability.service:app --host 127.0.0.1 --port 8020
+
+# Terminal 2: dashboard
+Set-Location web
+npm run dev
+
+# Terminal 3: send three anomaly cycles (the breaker should trip)
+.\.venv\Scripts\python.exe -m generator.produce --rate 200 --count 3000
+```
+
+Open `http://localhost:3002`. The WebSocket indicator should say **live**. During
+the anomaly cycles, the Process node turns red, the Serve path pauses, the DLQ
+path activates, and an incident appears. To send enough clean events for the
+two healthy recovery windows and resolve the incident, run from the repository
+root:
+
+```powershell
+.\.venv\Scripts\python.exe -m generator.produce --rate 200 --count 400
+```
+
+Check the live API at `http://localhost:8020/state`, and verify Flink's Iceberg
+tables with:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\time_travel.py
+.\.venv\Scripts\python.exe scripts\time_travel.py --table checkout.events_dlq
+```
+
+The script prints the row count at the first and latest snapshots, demonstrating
+point-in-time reads without changing the streaming table. To verify rollback,
+run the integration test; it creates and removes its own `checkout.tt_demo`
+table, so it does not roll back live pipeline data:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\test_time_travel.py -q
+```
+
 ## Run the tests
 
 ```bash
@@ -133,6 +176,11 @@ any past state, or roll back:
 python scripts/time_travel.py                      # list snapshots + point-in-time counts
 python scripts/time_travel.py --rollback <id>      # undo later commits
 ```
+
+Rollback changes the selected table's current state. Use the isolated
+`test_time_travel.py` integration test for a safe rollback demonstration; only
+run the CLI rollback against a live pipeline table when you intentionally want
+to undo its later commits.
 
 ## Repository layout
 
