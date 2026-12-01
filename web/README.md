@@ -1,8 +1,9 @@
 # IceStream dashboard
 
 A Next.js + React Flow dashboard for the IceStream pipeline. It renders the live
-lineage graph (**Ingest → Process → Serve**, with a DLQ branch) and the incident
-log, streamed from the observability service over a WebSocket.
+lineage graph (**Kafka → Process → Iceberg**, with a DLQ branch), live event,
+quality-error, and throughput charts, and the incident log, streamed from the
+observability service over a WebSocket.
 
 ## Run
 
@@ -24,7 +25,11 @@ Requires the backend running first:
   quarantined to the DLQ while the circuit breaker is tripped).
 - **Lineage graph** — each node is colored by live status; the Process node turns
   red and the Process→Serve edge pauses the moment the breaker trips, with traffic
-  diverted down the amber Process→DLQ edge.
+  diverted down the amber Process→DLQ edge. Click any node or edge to inspect its
+  role; pan, zoom, use the minimap, or fit the graph with the canvas controls.
+- **Live charts** — one-second client-side samples for clean/quarantined events,
+  the data-quality error rate against the breaker threshold, and events per
+  second. Charts retain the most recent 24 seconds in the browser session.
 - **Incident log** — every pause/resume: why it tripped, the peak error rate, how
   many records were quarantined, and when it recovered.
 

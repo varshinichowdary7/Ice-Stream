@@ -2,10 +2,12 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import LiveCharts from "./LiveCharts";
 import PipelineFlow from "./PipelineFlow";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8020";
 const WS_URL = API.replace(/^http/, "ws") + "/ws";
+const HISTORY_LIMIT = 60;
 
 const num = (x) => (x ?? 0).toLocaleString();
 const pct = (x) => `${((x ?? 0) * 100).toFixed(1)}%`;
@@ -21,8 +23,13 @@ const clock = (iso) => {
 export default function Home() {
   const [snap, setSnap] = useState(null);
   const [conn, setConn] = useState("connecting");
+  const [history, setHistory] = useState([]);
   const wsRef = useRef(null);
   const pollRef = useRef(null);
+  const snapRef = useRef(null);
+  const previousSampleRef = useRef(null);
+
+  snapRef.current = snap;
 
   useEffect(() => {
     let stopped = false;
@@ -84,6 +91,46 @@ export default function Home() {
     };
   }, []);
 
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const current = snapRef.current;
+      if (!current) return;
+
+      const now = Date.now();
+      const totals = current.totals || {};
+      const previous = previousSampleRef.current;
+      const elapsed = previous ? Math.max((now - previous.at) / 1000, 0.001) : 1;
+      const processedDelta = previous
+        ? Math.max(0, (totals.processed || 0) - previous.processed)
+        : 0;
+      const cleanDelta = previous
+        ? Math.max(0, (totals.clean || 0) - previous.clean)
+        : 0;
+      const quarantinedDelta = previous
+        ? Math.max(0, (totals.quarantined || 0) - previous.quarantined)
+        : 0;
+
+      previousSampleRef.current = {
+        at: now,
+        processed: totals.processed || 0,
+        clean: totals.clean || 0,
+        quarantined: totals.quarantined || 0,
+      };
+      setHistory((points) => [
+        ...points,
+        {
+          at: now,
+          clean: cleanDelta / elapsed,
+          quarantined: quarantinedDelta / elapsed,
+          throughput: processedDelta / elapsed,
+          errorRate: current.window_error_rate || 0,
+        },
+      ].slice(-HISTORY_LIMIT));
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, []);
+
   const healthy = snap ? snap.healthy : true;
   const totals = snap?.totals || {};
   const incidents = snap?.incidents || [];
@@ -131,9 +178,23 @@ export default function Home() {
         <Tile k="Windows evaluated" v={num(snap?.windows_evaluated)} />
       </section>
 
+      <LiveCharts
+        points={history}
+        errorRate={snap?.window_error_rate || 0}
+        threshold={threshold}
+      />
+
       <section className="grid2">
-        <div className="panel">
-          <h2>Pipeline lineage</h2>
+        <div className="panel lineage-panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Pipeline lineage</h2>
+              <p>Click a node or edge for details · drag to pan · scroll to zoom</p>
+            </div>
+            <span className={`lineage-state ${healthy ? "is-healthy" : "is-paused"}`}>
+              {healthy ? "FLOWING" : "CIRCUIT OPEN"}
+            </span>
+          </div>
           <PipelineFlow graph={snap?.graph} />
         </div>
 
