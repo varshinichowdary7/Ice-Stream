@@ -40,7 +40,7 @@ services:
 
   # ── Object storage (MinIO, S3-compatible) — the Iceberg warehouse ───────────
   minio:
-    image: minio/minio:latest
+    image: pgsty/silo:latest
     hostname: minio
     container_name: icestream-minio
     ports:
@@ -60,7 +60,7 @@ services:
 
   # ── One-shot: create the `warehouse` bucket, then exit ──────────────────────
   minio-init:
-    image: minio/mc:latest
+    image: pgsty/mc:latest
     container_name: icestream-minio-init
     depends_on:
       minio:
@@ -112,7 +112,7 @@ services:
       context: ./infra/flink
     image: icestream-flink:1.20
     hostname: flink-jobmanager
-    container_name: icestream-flink-jm
+    container_name: co-jm
     depends_on:
       kafka:
         condition: service_healthy
