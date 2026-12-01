@@ -33,7 +33,8 @@ Write-Host "==> creating Iceberg namespace + tables"
 python scripts/init_lakehouse.py
 
 Write-Host "==> submitting the Flink Kafka->Iceberg ingestion job"
-bash scripts/submit_flink.sh
+docker compose exec -T flink-jobmanager /opt/flink/bin/sql-client.sh -f /opt/sql/ingest.sql
+if ($LASTEXITCODE -ne 0) { throw "Flink SQL job submission failed" }
 
 Write-Host ""
 Write-Host "IceStream backend is up. Next:"
