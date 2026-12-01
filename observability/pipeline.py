@@ -70,6 +70,8 @@ class PipelineMonitor:
                 self._open_incident.peak_error_rate = max(
                     self._open_incident.peak_error_rate, decision.window_error_rate
                 )
+            if decision.route_to_dlq and RECOVERED in decision.events and self._open_incident is not None:
+                self._open_incident.records_quarantined += 1
             for event in decision.events:
                 self._handle_event(event, decision)
             if self._open_incident is not None and decision.route_to_dlq:

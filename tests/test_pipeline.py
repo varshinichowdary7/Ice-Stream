@@ -87,6 +87,25 @@ def test_recovery_closes_incident():
     assert any(i["closed_at"] is not None for i in snap["incidents"])
 
 
+def test_incident_counts_record_quarantined_on_recovery():
+    m = default_monitor(
+        EXPECTED_COLUMNS,
+        BreakerConfig(window_size=2, error_threshold=0.5, recover_windows=2),
+        now_fn=_clock(),
+    )
+    bad = next(e for e in generate_events(200, start_index=600) if e.get("tax_amount") is None)
+    clean = next(generate_events(1, start_index=0))
+
+    for _ in range(2):
+        m.process(dict(bad))
+    recovery_routes = [m.process(dict(clean))["route"] for _ in range(4)]
+
+    incident = m.snapshot()["incidents"][0]
+    assert incident["closed_at"] is not None
+    assert recovery_routes == ["dlq"] * 4
+    assert incident["records_quarantined"] == 5  # trip record + all recovery records
+
+
 def test_while_tripped_good_records_are_quarantined():
     # A tiny window + low threshold makes the breaker trip fast; then even a
     # clean record must be quarantined (main table protected).
